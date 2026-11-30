@@ -639,3 +639,38 @@ it.each(['regenerate', 'edit'] as const)(
     )
   },
 )
+
+it('emits only committed changes, dedupes stream replay and never auto-navigates from a run opened from history', async () => {
+  const current = run('host-run', 'host-session')
+  const detail = session(current.sessionId, current)
+  const changes = [{ resource_type: 'project', resource_id: 'a', title: 'A', action: 'update' }]
+  const committed = { id: 'committed', kind: 'tool_call', content: '', metadata: {
+    operation_outcome: { state: 'partial', counts: { committed: 1, failed: 1 } }, changes,
+  } }
+  const failed = { ...committed, id: 'failed', metadata: { operation_outcome: { state: 'failed' }, changes } }
+  const navigation = { id: 'navigate', kind: 'tool_call', content: '', metadata: {
+    tool_name: 'open_host_resource', status: 'completed', result: { ok: true, host_navigation: { type: 'project', id: 'b' } },
+  } }
+  const onCommittedChanges = vi.fn()
+  const navigate = vi.fn(() => true)
+  const host = { onCommittedChanges, navigate, navigateOnLiveRequest: true }
+  const gateway = {
+    status: vi.fn(async () => ({ available: true })),
+    listSessions: vi.fn(async () => ({ data: [detail], nextCursor: null })),
+    getSession: vi.fn(async () => detail),
+    stream: async function* () {
+      const event = snapshotEvent({ ...current, status: 'running' })
+      yield { ...event, data: { ...event.data, content_parts: [committed, failed, navigation] } }
+      yield { id: '1:1', event: 'tool_call', data: committed }
+      yield { id: '1:2', event: 'done', data: { content_parts: [committed] } }
+    },
+  } as unknown as HttpAgentGateway
+  const hook = renderHook(() => useAgentWorkspace(gateway, 'owner', detail.id, host))
+  await waitFor(() => expect(hook.result.current.snapshot?.run.status).toBe('completed'))
+  expect(onCommittedChanges).toHaveBeenCalledExactlyOnceWith({
+    sessionId: detail.id, runId: current.id, receiptId: 'committed', changes: [
+      { ...changes[0], href: undefined, fields: [] },
+    ], truncated: false,
+  })
+  expect(navigate).not.toHaveBeenCalled()
+})

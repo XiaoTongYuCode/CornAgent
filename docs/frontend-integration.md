@@ -150,3 +150,40 @@ Provider 统一管理主题、语言与工作区，偏好变化不会重建 gate
 `src/App.tsx` 展示路由控制方式，`src/app/SidebarExamplePage.tsx` 展示页面内开启方式。内部组件直接导入具体模块；使用方通过公共入口导入。
 
 消息复制、编辑与分支切换已包含在聊天组件内。需要自定义消息界面时，使用 `useAgent().edit(messageId, content)`、`regenerate(messageId)` 与 `switchVersion(messageId)`；它们负责刷新消息树并衔接新运行的 SSE，调用方负责呈现错误和操作中状态。
+
+## 接入宿主业务页面
+
+`CornAgentProvider` 的 `host` 可选；不传时，独立聊天和原有嵌入方式不变。宿主通过公开的
+`AgentHostAdapter` 接入自己的选中对象、路由、缓存和提示：
+
+```tsx
+<CornAgentProvider host={{
+  readCurrentPage: () => selectedProject && ({
+    type: 'project', id: selectedProject.id,
+    title: selectedProject.name, version: String(selectedProject.revision),
+  }),
+  navigate: async ({ type, id }) => {
+    if (type !== 'project' || !(await canReadProject(id))) return false
+    router.navigate('/projects/' + encodeURIComponent(id))
+    return true
+  },
+  onCommittedChanges: ({ changes, truncated }) => {
+    for (const change of changes) {
+      if (change.resource_type === 'project') invalidateProject(change.resource_id)
+    }
+    if (truncated) refreshVisibleProjectList()
+  },
+  suggestedPrompts: ({ type }) => type === 'project' ? [
+    { id: 'summarize', label: '总结项目', prompt: '总结当前项目和截止日期。' },
+  ] : [],
+}}>
+  <AgentLauncher useCurrentPage />
+  <AgentSidebar layout="docked" />
+</CornAgentProvider>
+```
+
+- 也可传 `<AgentLauncher source={source} />`，或由宿主通过 `useAgent().openForSource(source)` 显式绑定。侧栏式嵌入可不传 `sessionId`，由工作区管理会话切换。切换页面本身不改绑历史会话；只有从另一个对象显式打开才开始带新引用的草稿。发送前可以移除引用。
+- 前端只向会话创建 API 传来源类型、ID 和版本，不上传 DOM、客户端标题或业务正文。服务端用 `AgentSourceContextRegistry` 注册来源解析器，并把注册表传给 `create_app(source_context_registry=...)`。解析器必须使用当前身份授权并验证版本，返回包含可显示 `title` 的快照；未知来源不会被当作已验证上下文。历史只保留创建时的快照，业务写工具应重新校验当前记录。
+- 如需让 Agent 提议导航，在 `create_app(host_navigation_resolver=...)` 注入按租户、成员与对象校验的函数。服务器只返回类型和 ID；浏览器回调必须再通过宿主路由检查访问，不能执行模型给出的 URL。默认显示可点击的「打开记录」。宿主可显式设置 `navigateOnLiveRequest: true`，让本工作区发起的运行在面板打开期间自动导航（包含同一运行的恢复快照）。打开历史或接管其他客户端的运行不会自动跳转，写回执也不会导航。
+- 回执通知只用于缓存失效或回读，绝不能再次执行写入。运行中和重连快照均可能提供回执；可按 `sessionId/runId/receiptId` 幂等处理，部分成功只消费服务端确认的变更明细。截断时保留 `truncated` 标记，由宿主决定范围内回读策略。提示卡仅填充草稿，不发送。
+- `/sidebar` 使用隔离的示例数据验证入口、审批、回执和跳转。不访问真实业务服务；历史与项目数据刷新页面后重置。

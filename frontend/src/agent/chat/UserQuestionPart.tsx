@@ -3,7 +3,7 @@ import { apiErrorMessage } from '../../api/transport'
 import { localizeSystemMessage } from '../../i18n/systemMessages'
 import { CheckCircle2, CornerDownLeft, MessageCircleQuestion, ShieldCheck, Pencil, X, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Input, Tooltip, Typography } from 'antd'
+import { Button, Input, Typography } from 'antd'
 
 import { CollapsibleContent } from './CollapsibleContent'
 import {
@@ -270,8 +270,8 @@ export function UserQuestionPart({
       </div>
       <div className="chat-markdown-message-content__user-question-options">
         {options.map((option, index) => (
-          <Tooltip key={option.id} trigger={['hover', 'focus']} title={<span className="agent-option-tooltip">{option.content}{option.description && <><br />{option.description}</>}</span>}>
           <Button
+            key={option.id}
             aria-label={isApproval ? option.content : undefined}
             aria-pressed={isApproval ? undefined : option.id === effectiveSelectedOptionId}
             block
@@ -300,7 +300,6 @@ export function UserQuestionPart({
               ) : null}
             </span>
           </Button>
-          </Tooltip>
         ))}
       </div>
       {!isApproval && <div className="chat-markdown-message-content__user-question-custom">

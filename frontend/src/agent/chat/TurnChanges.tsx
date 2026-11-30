@@ -1,4 +1,6 @@
 import { Check, ChevronRight, CircleAlert, FilePenLine, Minus, SearchCheck } from 'lucide-react'
+import { HostNavigationButton } from '../HostNavigationButton'
+import type { AgentHostAdapter } from '../hostIntegration'
 import { useI18n } from '../../i18n'
 import type { MessageKey } from '../../i18n/catalog'
 import { OPERATION_STATES, operationEvidence, type AgentOperationState } from '../operationEvidence'
@@ -16,14 +18,14 @@ const stateIcons = {
 }
 
 /** The message page and embedded panel share this durable receipt projection. */
-export function TurnChanges({ parts }: { parts: AgentContentPart[] }) {
+export function TurnChanges({ parts, placement, navigate }: { parts: AgentContentPart[]; placement?: 'composer'; navigate?: AgentHostAdapter['navigate'] }) {
   const { t } = useI18n()
   const operations = operationEvidence(parts)
   if (!operations.length) return null
   const counts = Object.fromEntries(OPERATION_STATES.map((state) => [
     state, operations.reduce((sum, operation) => sum + operation.counts[state], 0),
   ])) as Record<AgentOperationState, number>
-  return <section className="agent-turn-changes" aria-label={t('operationEvidence')}>
+  return <section className={placement ? "agent-turn-changes agent-turn-changes--composer" : "agent-turn-changes"} aria-label={t('operationEvidence')}>
     <details>
       <summary className="agent-turn-changes__summary">
         <span className="agent-turn-changes__heading"><SearchCheck size={15} aria-hidden />{t('operationEvidence')}</span>
@@ -59,7 +61,9 @@ export function TurnChanges({ parts }: { parts: AgentContentPart[] }) {
                       </div> : <span>{field.value || t('operationEmpty')}</span>}</dd>
                     </div>)}
                   </dl> : <p className="agent-turn-changes__notice">{t('operationNoFieldDetails')}</p>}
-                  {change.href ? <a className="agent-turn-changes__link" href={change.href}>{t('operationOpenRecord')}</a> : null}
+                  {navigate && change.action !== 'delete'
+                    ? <HostNavigationButton navigate={navigate} target={{ type: change.resource_type, id: change.resource_id }} />
+                    : change.href ? <a className="agent-turn-changes__link" href={change.href}>{t('operationOpenRecord')}</a> : null}
                 </li>)}
               </ul> : <p className="agent-turn-changes__notice">{t(operation.state === 'unknown' ? 'operationUnknownHelp'
                 : operation.state === 'draft' ? 'operationDraftHelp' : 'operationNoResourceDetails')}</p>}

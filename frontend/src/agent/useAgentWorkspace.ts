@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createClientId } from '../client-id'
 import { apiErrorMessage } from '../api/transport'
 import { messages } from '../i18n/catalog'
+import { navigationRequest, sourceFromSession, type AgentHostAdapter, type AgentHostSource } from './hostIntegration'
+import { operationEvidence } from './operationEvidence'
 import { HttpAgentGateway, toRun, toSnapshot } from './gateway'
 import type { AgentInput, AgentContentPart, AgentFileInputCapabilities, AgentMessage, AgentQuestionResponse, AgentRun, AgentSession, AgentSessionDetail, AgentSessionPage, AgentSnapshot, AgentSseEvent, AgentUploadedFile } from './types'
 
@@ -39,6 +41,11 @@ export interface AgentWorkspace {
   queueInput(content: string, fileIds: string[], mode: 'queue' | 'steer'): Promise<void>
   changeInput(input: AgentInput, patch: { content?: string; mode?: 'queue' | 'steer'; cancel?: boolean }): Promise<void>
   open: boolean
+  host?: AgentHostAdapter
+  source?: AgentHostSource | null
+  sourcePending?: boolean
+  openForSource(source: AgentHostSource): void
+  removeDraftSource(): void
   available: boolean | null
   unavailableReason?: string | null
   fileInput: AgentFileInputCapabilities | null
@@ -73,8 +80,21 @@ export function useAgentWorkspace(
   gateway: HttpAgentGateway | null,
   principalKey: string,
   routeSessionId: string | null | undefined = undefined,
+  host?: AgentHostAdapter,
 ): AgentWorkspace {
   const [open, setOpen] = useState(false)
+  const [draftSource, setDraftSource] = useState<AgentHostSource | null>(null)
+  const [draftGeneration, setDraftGeneration] = useState(0)
+  const draftSourceRef = useRef<AgentHostSource | null>(null)
+  const stayBlank = useRef(false)
+  const hostRef = useRef(host)
+  const deliveredHostEvents = useRef(new Set<string>())
+  const locallyStartedRunRef = useRef<string | null>(null)
+  useLayoutEffect(() => { hostRef.current = host }, [host])
+  const removeDraftSource = useCallback(() => {
+    draftSourceRef.current = null
+    setDraftSource(null)
+  }, [])
   const [unavailableReason, setUnavailableReason] = useState<string | null>(null)
   const [available, setAvailable] = useState<boolean | null>(null)
   const [fileInput, setFileInput] = useState<AgentFileInputCapabilities | null>(null)
@@ -100,6 +120,8 @@ export function useAgentWorkspace(
 
   useLayoutEffect(() => {
     principalRevision.current += 1
+    deliveredHostEvents.current.clear()
+    locallyStartedRunRef.current = null
     versionActionRevision.current += 1
     sessionMutationRevision.current += 1
     startAbortController.current?.abort()
@@ -177,6 +199,8 @@ export function useAgentWorkspace(
     queueMicrotask(() => {
       if (!active) return
       setOpen(false)
+      removeDraftSource()
+      stayBlank.current = false
       setAvailable(null)
       setFileInput(null)
       sessionListLoadRevision.current += 1
@@ -195,7 +219,7 @@ export function useAgentWorkspace(
       startPromiseRef.current = null
     })
     return () => { active = false }
-  }, [principalKey])
+  }, [principalKey, removeDraftSource])
 
   useEffect(() => {
     if (routeSessionId !== undefined && routeSessionId !== sessionIdRef.current) {
@@ -206,6 +230,8 @@ export function useAgentWorkspace(
       versionActionRevision.current += 1
       sessionMutationRevision.current += 1
       sessionIdRef.current = routeSessionId
+      removeDraftSource()
+      stayBlank.current = false
       loadedSessionIdRef.current = null
       setSession(null)
       setSnapshot(null)
@@ -229,7 +255,7 @@ export function useAgentWorkspace(
       if (routeSessionId === null) {
         return
       }
-      const targetId = routeSessionId ?? (open ? sessionIdRef.current ?? items[0]?.id ?? null : null)
+      const targetId = routeSessionId ?? (open ? sessionIdRef.current ?? (!stayBlank.current ? items[0]?.id ?? null : null) : null)
       if (targetId && targetId !== loadedSessionIdRef.current) {
         sessionIdRef.current = targetId
         loadedSessionIdRef.current = null
@@ -242,11 +268,12 @@ export function useAgentWorkspace(
       if (active) setError(apiErrorMessage(reason, reason instanceof Error ? reason.message : 'Agent 状态读取失败。'))
     })
     return () => { active = false }
-  }, [gateway, open, principalKey, refreshSession, refreshSessions, routeSessionId])
+  }, [gateway, open, principalKey, refreshSession, refreshSessions, removeDraftSource, routeSessionId])
 
+  const hasCommitListener = Boolean(host?.onCommittedChanges)
   const runId = snapshot?.run.id ?? session?.activeRun?.id ?? null
   useEffect(() => {
-    const engaged = open || (Boolean(routeSessionId) && routeSessionId === session?.id)
+    const engaged = open || (hasCommitListener && Boolean(session?.id)) || (Boolean(routeSessionId) && routeSessionId === session?.id)
     if (!gateway || !runId || !engaged) return
     const controller = new AbortController()
     let retryDelay = 250
@@ -255,8 +282,41 @@ export function useAgentWorkspace(
         try {
           let terminal = false
           for await (const event of gateway.stream(runId, controller.signal, streamCursor.current)) {
+            if (controller.signal.aborted) return
             streamCursor.current = event.id
             terminal = applyEvent(event, setSnapshot)
+            const adapter = hostRef.current
+            const sessionId = session?.id
+            if (sessionId && sessionIdRef.current === sessionId && adapter) {
+              const parts = event.event === 'tool_call' ? [event.data as unknown as AgentContentPart]
+                : event.event === 'snapshot' || event.event === 'done'
+                  ? event.data.content_parts as AgentContentPart[] | undefined : undefined
+              const once = (key: string, callback: () => unknown) => {
+                // Host callback errors must not restart SSE or repeat a mutation.
+                void Promise.resolve().then(() => {
+                  const seen = deliveredHostEvents.current
+                  if (controller.signal.aborted || sessionIdRef.current !== sessionId || seen.has(key)) return
+                  seen.add(key)
+                  if (seen.size > 2048) seen.delete(seen.values().next().value!)
+                  return callback()
+                }).catch(() => {})
+              }
+              if (parts && adapter.onCommittedChanges) {
+                for (const receipt of operationEvidence(parts)) {
+                  if (receipt.changes.length || ((receipt.state === 'committed' || receipt.state === 'partial') && receipt.truncated)) {
+                    once(`write:${runId}:${receipt.id}`, () => adapter.onCommittedChanges?.({
+                      sessionId, runId, receiptId: receipt.id, changes: receipt.changes, truncated: receipt.truncated,
+                    }))
+                  }
+                }
+              }
+              if (parts && open && locallyStartedRunRef.current === runId && adapter.navigateOnLiveRequest && adapter.navigate) {
+                for (const part of parts) {
+                  const target = navigationRequest(part)
+                  if (target) once(`open:${runId}:${part.id}`, () => adapter.navigate?.(target))
+                }
+              }
+            }
             if ((event.event === 'input_applied' || event.event === 'input_queued' || event.event === 'snapshot') && session?.id) {
               await refreshSession(session.id)
             }
@@ -279,12 +339,13 @@ export function useAgentWorkspace(
     }
     void consume()
     return () => controller.abort()
-  }, [gateway, open, principalKey, refreshSession, refreshSessions, routeSessionId, runId, session?.id, streamRevision])
+  }, [gateway, hasCommitListener, open, principalKey, refreshSession, refreshSessions, routeSessionId, runId, session?.id, streamRevision])
 
   const start = useCallback((content: string, fileIds: string[] = [], options?: { createNew?: boolean; target?: AgentSessionDetail | null }) => {
     if (!gateway) throw new Error('当前客户端不支持 Agent。')
     if (startPromiseRef.current) return startPromiseRef.current
 
+    const source = draftSourceRef.current
     const operation = (async () => {
       const initialLoadRevision = sessionLoadRevision.current
       const controller = new AbortController()
@@ -303,7 +364,7 @@ export function useAgentWorkspace(
           if (!status.available) throw new Error('CornAgent 尚未配置模型和 Redis。')
         }
         const routedSessionId = routeSessionId ?? null
-        const targetSessionId = options?.createNew
+        const targetSessionId = options?.createNew || source
           ? null
           : routeSessionId === null
             ? null
@@ -314,18 +375,22 @@ export function useAgentWorkspace(
           sessionId = targetSessionId
           run = await gateway.startRun(sessionId, content, fileIds, controller.signal)
         } else {
-          const created = await gateway.startSession(content, fileIds, createClientId(), controller.signal)
+          const key = createClientId()
+          const created = await gateway.startSession(content, fileIds, key, controller.signal, ...(source ? [source] as const : []))
           sessionId = created.session.id
           run = created.run
         }
         controller.signal.throwIfAborted()
         if (sessionLoadRevision.current !== initialLoadRevision) return sessionId
+        locallyStartedRunRef.current = run.id
+        stayBlank.current = false
         streamCursor.current = undefined
         sessionIdRef.current = sessionId
         setSnapshot(null)
         const refreshed = await refreshSession(sessionId)
         controller.signal.throwIfAborted()
         if (refreshed) {
+          removeDraftSource()
           setSession({ ...refreshed, activeRun: run, activeLeafMessageId: run.assistantMessageId })
           setStreamRevision((value) => value + 1)
         }
@@ -350,7 +415,7 @@ export function useAgentWorkspace(
     }
     void operation.then(releaseOperation, releaseOperation)
     return operation
-  }, [available, gateway, refreshSession, refreshSessions, routeSessionId, session])
+  }, [available, gateway, refreshSession, refreshSessions, removeDraftSource, routeSessionId, session])
 
   const ask = useCallback(async (content: string, fileIds: string[] = []) => {
     try { return await start(content, fileIds, { createNew: true }) } catch (reason) {
@@ -372,6 +437,11 @@ export function useAgentWorkspace(
 
   const newSession = useCallback(() => {
     if (!gateway) return Promise.resolve(null)
+    removeDraftSource()
+    setDraftGeneration(value => value + 1)
+    stayBlank.current = true
+    locallyStartedRunRef.current = null
+    startPromiseRef.current = null
     startAbortController.current?.abort()
     startAbortController.current = null
     sessionLoadRevision.current += 1
@@ -385,9 +455,25 @@ export function useAgentWorkspace(
     setError(null)
     streamCursor.current = undefined
     return Promise.resolve(null)
-  }, [gateway])
+  }, [gateway, removeDraftSource])
+
+  const openForSource = useCallback((source: AgentHostSource) => {
+    if (!gateway || !source.type.trim() || !source.id.trim()) return
+    const currentSource = sourceFromSession(session?.context) ?? draftSourceRef.current
+    if (!currentSource || currentSource.type !== source.type || currentSource.id !== source.id || currentSource.version !== source.version) {
+      void newSession()
+      const binding = { ...source }
+      draftSourceRef.current = binding
+      setDraftSource(binding)
+    }
+    setOpen(true)
+  }, [gateway, newSession, session?.context])
 
   const selectSession = useCallback(async (id: string) => {
+    removeDraftSource()
+    stayBlank.current = false
+    locallyStartedRunRef.current = null
+    startPromiseRef.current = null
     startAbortController.current?.abort()
     startAbortController.current = null
     versionActionRevision.current += 1
@@ -401,7 +487,7 @@ export function useAgentWorkspace(
       await refreshSession(id)
       setStreamRevision((value) => value + 1)
     } finally { setBusy(false) }
-  }, [refreshSession])
+  }, [refreshSession, removeDraftSource])
 
   const deleteSession = useCallback(async (id: string) => {
     if (!gateway) throw new Error('当前客户端不支持删除会话。')
@@ -575,12 +661,14 @@ export function useAgentWorkspace(
   }, [gateway, runVersionAction, session?.id])
 
   return useMemo(() => ({
-    queueInput, changeInput, open, available, unavailableReason, fileInput, draftRevisionKey: `${principalKey}:${session?.id ?? 'new'}`, sessions, session, snapshot, busy, loadingOlder, loadingMoreSessions,
+    host, source: session ? sourceFromSession(session.context) : draftSource, sourcePending: !session && Boolean(draftSource),
+    openForSource, removeDraftSource,
+    queueInput, changeInput, open, available, unavailableReason, fileInput, draftRevisionKey: `${principalKey}:${session?.id ?? `new:${draftGeneration}`}`, sessions, session, snapshot, busy, loadingOlder, loadingMoreSessions,
     sessionsNextCursor, error, setOpen, ask, send: start, newSession, selectSession,
     deleteSession, uploadFile, deleteFile, loadMoreSessions, searchSessions, loadOlder, respond, cancel,
     regenerate, edit,
     switchVersion: switchMessageVersion,
-  }), [queueInput, changeInput, available, unavailableReason, ask, busy, cancel, deleteFile, deleteSession, edit, error, fileInput, loadMoreSessions, loadOlder, loadingMoreSessions, loadingOlder, newSession, open, principalKey, regenerate, respond, searchSessions, selectSession, session, sessions, sessionsNextCursor, snapshot, start, switchMessageVersion, uploadFile])
+  }), [host, draftSource, draftGeneration, openForSource, removeDraftSource, queueInput, changeInput, available, unavailableReason, ask, busy, cancel, deleteFile, deleteSession, edit, error, fileInput, loadMoreSessions, loadOlder, loadingMoreSessions, loadingOlder, newSession, open, principalKey, regenerate, respond, searchSessions, selectSession, session, sessions, sessionsNextCursor, snapshot, start, switchMessageVersion, uploadFile])
 }
 
 export function applyEvent(

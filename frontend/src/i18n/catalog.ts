@@ -1,6 +1,24 @@
 export type Locale = 'zh-CN' | 'en'
 
 export const messages = {
+  hostDemoTitle: ['项目工作台', 'Project workspace'],
+  hostDemoDescription: ['选择一个示例项目，再从右侧打开 Agent。', 'Select a sample project, then open the Agent on the right.'],
+  hostDemoHint: ['示例数据仅保存在当前页面，刷新会重置，不调用模型或修改真实项目。', 'Sample data resets on reload. This demo does not call a model or modify real projects.'],
+  hostDemoWebsite: ['官网改版', 'Website refresh'],
+  hostDemoGuide: ['帮助中心', 'Help center'],
+  hostDemoDueDate: ['截止日期', 'Due date'],
+  hostDemoSummarize: ['总结当前项目', 'Summarize project'],
+  hostDemoSummarizePrompt: ['总结当前项目和截止日期。', 'Summarize the current project and its due date.'],
+  hostDemoReschedule: ['改到周五', 'Move to Friday'],
+  hostDemoReschedulePrompt: ['把截止日期改到周五。', 'Move the due date to Friday.'],
+  hostDemoOpenOther: ['打开另一个项目', 'Open the other project'],
+  hostDemoOpenOtherPrompt: ['打开{title}', 'Open {title}'],
+  hostCurrentContext: ['当前对象', 'Current context'],
+  hostContextVersion: ['版本 {version}', 'Version {version}'],
+  hostRemoveContext: ['移除当前对象', 'Remove current context'],
+  hostSuggestions: ['下一步建议', 'Suggested next steps'],
+  hostNavigationUnavailable: ['无法打开目标记录，记录可能已移动或不可访问。', 'Could not open the record. It may have moved or be inaccessible.'],
+
   operationEvidence: ['本轮操作回执', 'Operation receipts'],
   operationEvidenceHelp: ['操作状态来自工具执行回执；仅明确提交的变更计为已保存。', 'Operation status comes from tool receipts. Only explicitly committed changes count as saved.'],
   operationCommitted: ['已提交', 'Committed'],

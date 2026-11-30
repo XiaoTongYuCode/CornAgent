@@ -1,7 +1,7 @@
 import { apiErrorMessage } from '../api/transport'
 import { AgentInputQueue } from './AgentInputQueue'
 import type { AgentInput } from './types'
-import { ListEnd } from 'lucide-react'
+import { Layers, ListEnd, X } from 'lucide-react'
 import { localizeSystemMessage } from '../i18n/systemMessages'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createClientId } from '../client-id'
@@ -11,6 +11,8 @@ import { UserQuestionPart } from './chat/UserQuestionPart'
 import { PromptPanel } from './chat/PromptPanel'
 import { useAgentFileDraft } from './chat/useAgentFileDraft'
 import type { AgentChatUserQuestionResponse } from './chat/types'
+import { TurnChanges } from './chat/TurnChanges'
+import { operationEvidence } from './operationEvidence'
 import { AgentMessageList } from './AgentMessageList'
 import { activeLineage, questionMetadata } from './types'
 import type { AgentWorkspace } from './useAgentWorkspace'
@@ -42,9 +44,17 @@ export function AgentConversation({ workspace, userName, focusPrompt = false, on
   const currentParts = useMemo(() => workspace.snapshot?.contentParts
     ?? workspace.session?.messages.find((message) => message.id === currentRun?.assistantMessageId)?.contentParts
     ?? [], [currentRun?.assistantMessageId, workspace.session?.messages, workspace.snapshot?.contentParts])
+  const lineage = useMemo(() => activeLineage(workspace.session), [workspace.session])
+  const latestAssistant = lineage.at(-1)
+  const latestReceiptParts = currentRun && latestAssistant?.id === currentRun.assistantMessageId
+    ? currentParts : latestAssistant?.role === 'assistant' ? latestAssistant.contentParts : []
+  const composerReceiptId = workspace.host && latestAssistant?.role === 'assistant' &&
+    operationEvidence(latestReceiptParts).length ? latestAssistant.id : undefined
+  const suggestions = workspace.source && !active && !currentEdit
+    ? workspace.host?.suggestedPrompts?.(workspace.source) ?? [] : []
   const pendingQuestion = useMemo(() => [...currentParts]
     .reverse().find((part) => questionMetadata(part)?.status === 'pending'), [currentParts])
-  const emptyConversation = workspace.available !== false && activeLineage(workspace.session).length === 0 && !active && !pendingQuestion
+  const emptyConversation = workspace.available !== false && lineage.length === 0 && !active && !pendingQuestion
   const promptFocusable = workspace.available !== false && !active && !workspace.busy && !pendingQuestion
 
   useEffect(() => {
@@ -100,7 +110,16 @@ export function AgentConversation({ workspace, userName, focusPrompt = false, on
     questionKeys.current.delete(response.questionId)
   }
 
-  const prompt = <PromptPanel
+  const prompt = <>
+    {suggestions.length > 0 && <div className="agent-host-suggestions" role="group" aria-label={t('hostSuggestions')}>
+      {suggestions.map(({ id, label, prompt: suggested }) => <button type="button" className="agent-host-button"
+        key={id} disabled={workspace.busy || sendingInput}
+        onClick={() => {
+          setDraft(draft.trim() ? `${draft}\n${suggested}` : suggested)
+          promptRef.current?.focus()
+        }}>{label}</button>)}
+    </div>}
+    <PromptPanel
     autoFocus={focusPrompt && promptFocusable}
     className="agent-conversation-prompt"
     ref={promptRef}
@@ -128,9 +147,19 @@ export function AgentConversation({ workspace, userName, focusPrompt = false, on
     onRemoveFile={fileDraft.removeFile}
     onRetryFile={fileDraft.retryFile}
   />
+  </>
 
   return <section className={`agent-conversation${emptyConversation ? ' agent-conversation--empty' : ''}`} aria-label={t('conversation')}>
-    {(inputError || workspace.error) && <div className="agent-error-banner" role="alert">{localizeSystemMessage(inputError || workspace.error || '', locale)}</div>}
+    {(workspace.source || inputError || workspace.error) && <div className="agent-conversation-header">
+      {workspace.source && <div className="agent-host-context" role="group" aria-label={t('hostCurrentContext')}>
+        <Layers size={15} aria-hidden="true" />
+        <span><small>{t('hostCurrentContext')}</small><strong>{workspace.source.title}</strong>
+          {workspace.source.version && <small>{t('hostContextVersion', { version: workspace.source.version })}</small>}</span>
+        {workspace.sourcePending && <button type="button" className="agent-host-button" aria-label={t('hostRemoveContext')}
+          disabled={workspace.busy || sendingInput} onClick={workspace.removeDraftSource}><X size={15} aria-hidden="true" /></button>}
+      </div>}
+      {(inputError || workspace.error) && <div className="agent-error-banner" role="alert">{localizeSystemMessage(inputError || workspace.error || '', locale)}</div>}
+    </div>}
     {workspace.available === false
       ? <div className="agent-empty-state"><h2>{t('unavailable')}</h2><p>{t(workspace.unavailableReason === 'model_not_configured' ? 'modelNotConfigured' : workspace.unavailableReason === 'event_stream_not_configured' ? 'eventStreamNotConfigured' : 'unavailableHelp')}</p></div>
       : emptyConversation
@@ -142,8 +171,9 @@ export function AgentConversation({ workspace, userName, focusPrompt = false, on
           {prompt}
           {emptyStateFooter}
         </div>
-        : <AgentMessageList workspace={workspace} />}
+        : <AgentMessageList workspace={workspace} composerReceiptId={composerReceiptId} />}
     {workspace.available !== false && !emptyConversation && <div className="agent-conversation-input">
+    {composerReceiptId && <TurnChanges key={composerReceiptId} parts={latestReceiptParts} placement="composer" navigate={workspace.host?.navigate} />}
     {pendingQuestion && <div className="agent-question-composer">
       <UserQuestionPart
         display="composer"

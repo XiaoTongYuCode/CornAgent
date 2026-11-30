@@ -2,7 +2,6 @@ import { AuthGate } from './app/AuthGate'
 import { Activity, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { List } from 'lucide-react'
 import { AgentChatPage } from './agent/AgentChatPage'
-import { AgentSidebar } from './agent/AgentSidebar'
 import { CornAgentProvider } from './agent/CornAgentProvider'
 import { useAgent } from './agent/AgentContext'
 import { navigate, useMobileLayout, usePathname } from './app/navigation'
@@ -151,7 +150,6 @@ function Application({ path, sessionId, accountControls }: { path: string; sessi
           <div className="project-unavailable"><ProjectIntroduction locale={locale} /></div>
         )}
       </main>
-      {example && <AgentSidebar layout="docked" />}
     </div>
   )
 }

@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.agent.model import AgentModelClient
+from app.agent.prompt import AgentSourceContextRegistry
 from app.agent.rate_limit import AgentRunRateLimiter, AgentStreamConnectionLimiter
 from app.agent.runtime import AgentRuntime
 from app.agent.stream import AgentEventStream
@@ -22,6 +23,7 @@ from app.agent.subagents.protocol import SubagentOptions
 from app.agent.tools.base import ToolDefinition
 from app.agent.tools.catalog import build_default_tool_catalog
 from app.agent.tools.files import build_file_tools
+from app.agent.tools.host_navigation import HostNavigationResolver, build_host_navigation_tool
 from app.agent.tools.mock_search import build_mock_web_search_tool
 from app.agent.tools.web import build_web_tools
 from app.api.routes.agent import router as agent_router
@@ -76,6 +78,8 @@ def create_app(
     event_stream: AgentEventStream | None = None,
     telemetry_sink: EventSink | None = None,
     durable_backend: DurableBackend | None = None,
+    source_context_registry: AgentSourceContextRegistry | None = None,
+    host_navigation_resolver: HostNavigationResolver | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     if settings.otlp_traces_endpoint:
@@ -105,6 +109,7 @@ def create_app(
         telemetry=telemetry_collector,
         mcp_servers=settings.agent_mcp_servers,
         durable_backend=durable_backend,
+        source_context_registry=source_context_registry,
         redis_url=settings.redis_url,
         model=settings.agent_model,
         api_key=settings.agent_api_key.get_secret_value() if settings.agent_api_key else None,
@@ -133,6 +138,11 @@ def create_app(
                 *build_file_tools(database.session_factory, pdf_reader),
                 *build_web_tools(settings),
                 *([build_mock_web_search_tool()] if settings.agent_mock_tools_enabled else []),
+                *(
+                    [build_host_navigation_tool(host_navigation_resolver)]
+                    if host_navigation_resolver
+                    else []
+                ),
                 *additional_tools,
             ]
         ),

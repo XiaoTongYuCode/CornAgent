@@ -1,5 +1,6 @@
 import { createClientId } from '../client-id'
 import type { CornAgentApiTransport } from '../api/transport'
+import { sourceReference, type AgentHostSource } from './hostIntegration'
 import { parseAgentSse } from './sse'
 import type { AgentInput, AgentContentPart, AgentFile, AgentFileInputCapabilities, AgentFileMimeType, AgentMessage, AgentQuestionResponse, AgentRun, AgentSession, AgentSessionDetail, AgentSnapshot, AgentSseEvent, AgentUploadedFile } from './types'
 
@@ -127,9 +128,9 @@ export class HttpAgentGateway {
     const response = await this.api.get<{ data: BackendSession[]; next_cursor: string | null }>(`/agent/sessions${suffix}`, true)
     return { data: response.data.map(toSession), nextCursor: response.next_cursor }
   }
-  async startSession(content: string, fileIds: string[] = [], idempotencyKey = createClientId(), signal?: AbortSignal) {
+  async startSession(content: string, fileIds: string[] = [], idempotencyKey = createClientId(), signal?: AbortSignal, source?: AgentHostSource) {
     const response = await this.api.mutate<BackendSessionRun>('/agent/sessions', {
-      body: { content, attachments: fileIds.map((file_id) => ({ file_id })) }, idempotencyKey,
+      body: { content, attachments: fileIds.map((file_id) => ({ file_id })), ...(source ? { context: sourceReference(source) } : {}) }, idempotencyKey,
     }, false, signal)
     return { session: toSession(response.session), run: toRun(response.run) }
   }

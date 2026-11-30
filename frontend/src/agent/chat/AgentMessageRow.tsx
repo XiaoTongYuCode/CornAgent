@@ -3,6 +3,8 @@ import { useI18n } from '../../i18n'
 import { ChatItem, LoadingDots } from '@lobehub/ui/chat'
 import { memo, useEffect, useMemo, useRef } from 'react'
 
+import { HostNavigationButton } from '../HostNavigationButton'
+import { navigationRequest, type AgentHostAdapter } from '../hostIntegration'
 import { celebrateAgentOutput } from '../agentCelebration'
 import type { AgentMessage, AgentRun, AgentSnapshot } from '../types'
 import type { AgentWorkspace } from '../useAgentWorkspace'
@@ -18,12 +20,14 @@ interface AgentMessageRowProps {
   run: AgentRun | null
   snapshot: AgentSnapshot | null
   disabled: boolean
+  navigate?: AgentHostAdapter['navigate']
+  showReceipt?: boolean
   onEdit: AgentWorkspace['edit']
   onRegenerate: AgentWorkspace['regenerate']
   onSwitch: AgentWorkspace['switchVersion']
 }
 
-export const AgentMessageRow = memo(function AgentMessageRow({ message, run, snapshot, disabled, onEdit, onRegenerate, onSwitch }: AgentMessageRowProps) {
+export const AgentMessageRow = memo(function AgentMessageRow({ message, run, snapshot, disabled, navigate, showReceipt = true, onEdit, onRegenerate, onSwitch }: AgentMessageRowProps) {
   const { t, locale } = useI18n()
   const streaming = Boolean(run && !['completed', 'failed', 'cancelled'].includes(run.status))
   const content = snapshot?.draftMarkdown ?? message.markdown
@@ -93,7 +97,11 @@ export const AgentMessageRow = memo(function AgentMessageRow({ message, run, sna
             showLoadingWhenEmpty={showLoading}
             variant="chat"
           />
-          {!hasPendingQuestion && <TurnChanges parts={rawParts} />}
+          {navigate && rawParts.map((part) => {
+            const target = navigationRequest(part)
+            return target ? <HostNavigationButton key={part.id} target={target} navigate={navigate} /> : null
+          })}
+          {showReceipt && !hasPendingQuestion && <TurnChanges parts={rawParts} navigate={navigate} />}
           {incompleteRun && <div className="chat-message-list__run-error" role="alert">
             <strong>{t(incompleteRun.status === 'cancelled' ? 'incompleteCancelled' : 'incomplete')}</strong>
             <span>{incompleteRun.errorMessage ? localizeSystemMessage(incompleteRun.errorMessage, locale) : (incompleteRun.status === 'cancelled'

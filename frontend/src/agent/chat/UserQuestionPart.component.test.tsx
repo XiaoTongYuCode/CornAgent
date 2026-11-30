@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CornAgentApiError } from '../../api/transport'
 import { I18nProvider, useI18n } from '../../i18n'
@@ -17,14 +17,16 @@ function Toggle() {
   return <button onClick={toggleLocale}>Language</button>
 }
 
-it('exposes full option text on hover and submits the original content', async () => {
+it('shows the option inline without a hover or focus popup and submits the original content', async () => {
   const user = userEvent.setup()
   const respond = vi.fn(async () => {})
   render(<UserQuestionPart display="composer" part={part} onRespondUserQuestion={respond} />)
   const option = screen.getByRole('button', { name: new RegExp(content) })
   await user.hover(option)
-  expect(await screen.findByRole('tooltip')).toHaveTextContent(content)
-  expect(screen.getByRole('tooltip')).toHaveTextContent(description)
+  await user.tab()
+  expect(option).toHaveFocus()
+  expect(within(option).getByText(description)).toBeVisible()
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   await user.click(option)
   expect(respond).toHaveBeenCalledWith({ action: 'answer', content, optionId: 'a', questionId: 'q1' })
 })

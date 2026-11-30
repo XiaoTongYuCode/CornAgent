@@ -7,7 +7,7 @@ import { useConversationScroll } from './hooks/useConversationScroll'
 import { activeLineage } from './types'
 import type { AgentWorkspace } from './useAgentWorkspace'
 
-export function AgentMessageList({ workspace }: { workspace: AgentWorkspace }) {
+export function AgentMessageList({ workspace, composerReceiptId }: { workspace: AgentWorkspace; composerReceiptId?: string }) {
   const { t } = useI18n()
   const messages = workspace.session?.messages
   const activeLeafMessageId = workspace.session?.activeLeafMessageId
@@ -46,6 +46,8 @@ export function AgentMessageList({ workspace }: { workspace: AgentWorkspace }) {
           {turn.messages.map((message) => <AgentMessageRow
             key={message.id}
             message={message}
+            navigate={workspace.host?.navigate}
+            showReceipt={composerReceiptId !== message.id}
             run={currentRun?.assistantMessageId === message.id ? currentRun : null}
             snapshot={workspace.snapshot?.run.assistantMessageId === message.id ? workspace.snapshot : null}
             disabled={Boolean(workspace.busy || runActive)}
